@@ -39,6 +39,21 @@ def test_render_is_stable_for_the_same_page():
     assert render.render_page(job, 4).data == render.render_page(job, 4).data
 
 
+# Tests that each renderable position in a 500-page set has its own sheet
+# label and measurement input, including positions around series boundaries.
+def test_renderable_pages_have_distinct_labels_and_measurement_inputs():
+    job = build_job("render-distinct-pages", 500)
+    pages = [
+        render.render_page(job, page_no)
+        for page_no in range(1, job.total_pages + 1)
+        if page_no % render.CORRUPT_EVERY != 0
+    ]
+
+    distinct_labels = {page.label for page in pages}
+    distinct_inputs = {page.data for page in pages}
+    assert (len(distinct_labels), len(distinct_inputs)) == (len(pages), len(pages))
+
+
 def test_receipts_are_unique_per_invocation():
     """Two deliveries of the same page must not collide in the results
     table, otherwise the second delivery is silently dropped."""
