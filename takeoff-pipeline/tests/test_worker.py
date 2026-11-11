@@ -1,10 +1,12 @@
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from unittest.mock import patch
 
 import pytest
 
 from takeoff.api.schemas import build_job
 from takeoff.core.errors import RenderError
-from takeoff.core.models import PageContext
+from takeoff.core.models import Measurement, PageContext
 from takeoff.services import limiter
 from takeoff.storage import repo_jobs, repo_results
 from takeoff.workers import handler, render
@@ -53,3 +55,30 @@ def test_handler_builds_a_context_with_a_request_id(db):
     with patch("takeoff.workers.page_worker.progress.publish"):
         measurement = handler.invoke(db, job, 2, 1, limiter.local(2))
     assert measurement.area_sqft > 0
+
+
+# Tests that two overlapping deliveries of the same page with different
+# invocation IDs leave one result row and one completed page.
+def test_concurrent_deliveries_count_a_page_once(db):
+    job = build_job("concurrent-delivery", 1)
+    repo_jobs.create(db, job)
+    ready = Barrier(2, timeout=5)
+    gate = limiter.local(2)
+
+    def deliver():
+        ready.wait()
+        return handler.invoke(db, job, 1, 1, gate)
+
+    with patch(
+        "takeoff.workers.page_worker.vision_client.analyze",
+        return_value=Measurement(191.30),
+    ), patch("takeoff.workers.page_worker.progress.publish"):
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(deliver)
+            second = pool.submit(deliver)
+            first.result()
+            second.result()
+
+    rows = repo_results.rows(db, job.job_id)
+    pages_done = repo_jobs.get(db, job.job_id)["pages_done"]
+    assert (rows, pages_done) == ([(1, 191.30)], 1)
