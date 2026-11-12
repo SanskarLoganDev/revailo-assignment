@@ -2,6 +2,8 @@
 
 import hashlib
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
+from math import isfinite
 
 from ..config import flags
 from ..core import ids
@@ -27,9 +29,16 @@ def _int_field(payload, name, default=None):
     if raw is None:
         raise ValidationError("{} is required".format(name))
     try:
-        return int(float(str(raw)))
-    except (TypeError, ValueError):
-        raise ValidationError("{} must be an integer, got {!r}".format(name, raw))
+        text = str(raw)
+        # Preserve the accepted numeric syntax and range. Use the exact value
+        # for the integer check so floating-point rounding cannot hide a fraction.
+        if isfinite(float(text)):
+            value = Decimal(text)
+            if value == value.to_integral_value():
+                return int(value)
+    except (InvalidOperation, ValueError):
+        pass
+    raise ValidationError("{} must be an integer, got {!r}".format(name, raw))
 
 
 def parse_submit(payload):

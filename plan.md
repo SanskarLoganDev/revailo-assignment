@@ -270,6 +270,12 @@ New rows store UTC with an explicit offset. The API converts offset-aware values
 
 Legacy values contain no timezone or offset. Interpretation assumes the current deployment timezone matches the one that wrote the row. If clocks repeated a local hour, the parser uses the first occurrence. When regional timezone data is unavailable, the existing fixed UTC−6 fallback cannot recover daylight-saving offsets for older rows that were written with them.
 
+### Phase 7 evidence — validate integer request fields
+
+From `takeoff-pipeline/`, run `python -B -m pytest -q -p no:cacheprovider tests/test_api.py::test_submit_rejects_invalid_integer_fields --tb=short`. Before phase 7, **3.9 pages became 3**, **48.9 became scale 48**, and an infinite page count raised `OverflowError`. All three cases failed. After the fix, all three passed with `ValidationError` for the invalid field. The full suite reported **2 failed, 40 passed**, with the remaining failures in phase 8.
+
+The parser checks the exact decimal value before converting it to an integer. It retains the previous finite numeric range and accepts whole numbers supplied as integers, floats, decimal strings, or scientific notation. I verified that **six invalid submissions** mapped to HTTP 400 without creating a job, including a string fraction close enough to 48 to round to 48 as a float. I also verified **four valid input forms**. The parser sees the already-decoded request, so it cannot recover digits discarded by an upstream JSON decoder.
+
 ### Verify the chain, then write the report
 
 1. **Keep an unchanged baseline.** For the actual assessment, record the starting Git revision. Run the full starter suite from `takeoff-pipeline/` using `python -m pytest -q`. Keep the same new regression checks available to the baseline and fixed code, and record each exact node command such as `python -m pytest -q tests/test_regressions.py::test_retry_saves_one_page_result`. That node is a proposed test name. It does not exist yet.
