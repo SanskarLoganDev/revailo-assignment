@@ -276,6 +276,12 @@ From `takeoff-pipeline/`, run `python -B -m pytest -q -p no:cacheprovider tests/
 
 The parser checks the exact decimal value before converting it to an integer. It retains the previous finite numeric range and accepts whole numbers supplied as integers, floats, decimal strings, or scientific notation. I verified that **six invalid submissions** mapped to HTTP 400 without creating a job, including a string fraction close enough to 48 to round to 48 as a float. I also verified **four valid input forms**. The parser sees the already-decoded request, so it cannot recover digits discarded by an upstream JSON decoder.
 
+### Phase 8 evidence — scope status and make submission idempotent
+
+From `takeoff-pipeline/`, run `python -B -m pytest -q -p no:cacheprovider tests/test_api.py -k "status_cache or concurrent_submissions" --tb=short`. Before phase 8, both regressions failed. The second database reported **1 page instead of 2**, and only **1 of 2 simultaneous submissions** succeeded because the other raised a SQLite uniqueness error. After the fix, both regressions passed. The second database returned **2 pages**, and both submissions returned the job with **1 background run**. The full suite reported **42 passed**.
+
+Status caching and run tracking now use the database instance and job ID. Job creation uses SQLite's job ID uniqueness constraint to select the winning request and creates the page rows in the same transaction. Only that request registers and starts processing. A separate probe verified isolation for two independent databases, and a race across two connections to one SQLite file produced **1 winning insert** and one complete set of page rows. The API's `wait` helper tracks work submitted through the same database instance. It is not a cross-process wait mechanism.
+
 ### Verify the chain, then write the report
 
 1. **Keep an unchanged baseline.** For the actual assessment, record the starting Git revision. Run the full starter suite from `takeoff-pipeline/` using `python -m pytest -q`. Keep the same new regression checks available to the baseline and fixed code, and record each exact node command such as `python -m pytest -q tests/test_regressions.py::test_retry_saves_one_page_result`. That node is a proposed test name. It does not exist yet.

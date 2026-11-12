@@ -6,6 +6,7 @@ tests call them the same way.
 """
 
 import threading
+from weakref import WeakKeyDictionary, ref
 
 from ..cache.ttl import TTLCache
 from ..config import flags, settings
@@ -19,7 +20,7 @@ from . import schemas, serializers
 log = get_logger("api")
 
 _status_cache = TTLCache(settings.cache.status_ttl_s)
-_runs = {}
+_runs = WeakKeyDictionary()
 _runs_lock = threading.Lock()
 
 
@@ -35,14 +36,12 @@ def submit_job(db, payload):
     """POST /jobs"""
     req = schemas.parse_submit(payload)
     job = schemas.build_job(req.job_id, req.total_pages, req.scale, req.sheet_size)
-    if repo_jobs.exists(db, job.job_id):
-        return serializers.job_row(repo_jobs.get(db, job.job_id))
-
-    # Create the row synchronously so the caller can poll immediately.
-    repo_jobs.create(db, job)
-    done = threading.Event()
+    # Register the run before a simultaneous submit on this connection can return.
     with _runs_lock:
-        _runs[job.job_id] = done
+        if not repo_jobs.create(db, job, if_missing=True):
+            return serializers.job_row(repo_jobs.get(db, job.job_id))
+        done = threading.Event()
+        _runs.setdefault(db, {})[job.job_id] = done
 
     def target():
         try:
@@ -58,12 +57,13 @@ def submit_job(db, payload):
 
 def get_job(db, job_id):
     """GET /jobs/{job_id}"""
-    cached = _status_cache.get(job_id)
+    key = (ref(db), job_id)
+    cached = _status_cache.get(key)
     if cached is not None:
         return cached
     row = repo_jobs.get(db, job_id)
     body = serializers.job_row(row)
-    _status_cache.put(job_id, body)
+    _status_cache.put(key, body)
     return body
 
 
@@ -76,14 +76,13 @@ def get_totals(db, job_id):
 
 
 def wait(db, job_id, timeout_s=None):
-    """Block until the job's run finishes. Test helper; the API itself never
-    blocks."""
+    """Test helper that waits for a run submitted using this database."""
     with _runs_lock:
-        done = _runs.get(job_id)
+        done = _runs.get(db, {}).get(job_id)
     if done is None:
         raise NotFound(job_id)
     if timeout_s is None:
         timeout_s = float(settings.scheduler.completion_timeout_s) + 5.0
     done.wait(timeout_s)
-    _status_cache.invalidate(job_id)
+    _status_cache.invalidate((ref(db), job_id))
     return get_job(db, job_id)
