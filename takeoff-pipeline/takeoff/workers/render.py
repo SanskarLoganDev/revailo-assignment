@@ -1,16 +1,14 @@
 """Page renderer.
 
 Production rasterises the uploaded PDF page by page. Locally there is no
-PDF: a set is fully described by its sheet size, drawing scale and page
-count, and each page's bytes are derived from those so the vision fixture
-sees stable input for the same drawing.
+PDF: the page count defines which positions exist. A page's bytes encode
+its sheet size, drawing scale, and synthetic sheet label.
 
 Pages whose number is a multiple of CORRUPT_EVERY cannot be rendered. That
 models the corrupt pages real plan sets contain.
 
-A drawing is identified by its sheet label (A-01, A-02, ... B-01), not by its
-position in the upload, so that a set re-uploaded with a cover sheet added
-still measures the same drawings.
+The harness assigns sheet labels by position because it has no actual
+drawings or metadata to identify sheets across insertions or reordering.
 """
 
 from ..core.errors import RenderError
@@ -33,10 +31,10 @@ def render_page(job, page_no):
 
 
 def sheet_label(page_no):
-    """Sheet label for a page, e.g. page 1 is A-01 and page 150 is B-51.
+    """Label pages 1–100 as A-01 through A-100, then start at B-01.
 
     The series letter advances every SHEETS_PER_SERIES sheets and the number
     is the sheet's position within its series.
     """
-    series = chr(ord("A") + page_no // SHEETS_PER_SERIES)
-    return "{}-{:02d}".format(series, page_no % (SHEETS_PER_SERIES - 1))
+    series, position = divmod(page_no - 1, SHEETS_PER_SERIES)
+    return "{}-{:02d}".format(chr(ord("A") + series), position + 1)

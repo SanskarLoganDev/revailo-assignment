@@ -235,6 +235,16 @@ From `takeoff-pipeline/`, run `python -B -m pytest -q -p no:cacheprovider tests/
 
 Both scheduler paths now use the same completion check. The job settles when successful and permanently failed pages together equal the number of submitted pages. The failure count and measured-page coverage remain visible. A separate API check through the legacy runner returned `complete` for the same partial job, and a job with one page still pending timed out as `stuck`.
 
+### Phase 4 evidence — distinct rendered page inputs
+
+From `takeoff-pipeline/`, run `python -B -m pytest -q -p no:cacheprovider tests/test_worker.py::test_renderable_pages_have_distinct_labels_and_measurement_inputs`. Before phase 4, the test found **491 distinct labels and inputs across 495 renderable pages**. After the fix it passed with **495 of each**. The full suite reported **8 failed, 34 passed**, with the remaining failures in phases 5–8.
+
+Sheet labels now start at A-01, go through A-100, then continue at B-01. Pages 100 and 199 previously shared the input for B-01 and both measured **82.19 sq ft**. They now render as A-100 and B-99 and measured **246.65** and **221.37 sq ft** in a controlled 500-page run. The same five intentionally corrupt positions were rejected.
+
+The memo now uses a versioned digest of the actual rendered bytes within the existing set fingerprint. A seeded old-format entry was bypassed, and an identical re-upload produced **495 memo hits** without further measurement calls. Previously stored results still reflect the renderer used when they were saved. Recomputing them would require remeasurement.
+
+The starter README describes page count as an input to the rendered bytes. In both the starter code and the phase 4 implementation, the count determines which page positions are valid and contributes to the set fingerprint used by the memo. For example, page 100 of a 200-page set and page 100 of a 500-page set produce the same bytes if sheet size and scale match, but their memo keys differ. Phase 4 preserves that behavior. The synthetic labels come from page positions, so the local harness has no sheet metadata for tracking a drawing across insertions or reordering. The starter README is preserved as the baseline description.
+
 ### Verify the chain, then write the report
 
 1. **Keep an unchanged baseline.** For the actual assessment, record the starting Git revision. Run the full starter suite from `takeoff-pipeline/` using `python -m pytest -q`. Keep the same new regression checks available to the baseline and fixed code, and record each exact node command such as `python -m pytest -q tests/test_regressions.py::test_retry_saves_one_page_result`. That node is a proposed test name. It does not exist yet.

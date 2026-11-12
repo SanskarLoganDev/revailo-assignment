@@ -7,6 +7,7 @@ being billed again. Production backs this with a DynamoDB table with TTL;
 locally it is a dict.
 """
 
+import hashlib
 import threading
 import time
 
@@ -20,9 +21,9 @@ _misses = 0
 
 
 def key_for(job, page):
-    """Memo key for one page of a set at the rendered drawing scale."""
-    # Older keys omit the scale and may contain measurements for a different drawing.
-    return "v2:{}:{}:{}".format(job.fingerprint, page.page_no, page.scale)
+    """Memo key scoped to the set and the bytes sent for measurement."""
+    digest = hashlib.sha256(page.data).hexdigest()
+    return "v3:{}:{}".format(job.fingerprint, digest)
 
 
 def get(key):
