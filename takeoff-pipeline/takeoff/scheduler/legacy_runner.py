@@ -14,6 +14,7 @@ from ..core.errors import PermanentError, TransientError
 from ..services import vision
 from ..storage import repo_jobs, repo_pages
 from ..workers import handler
+from . import completion
 
 MAX_ATTEMPTS = 4
 POOL_SIZE = 24
@@ -58,12 +59,4 @@ def start_and_wait(db, job, create=True):
 
     threading.Thread(target=submit_all, daemon=True).start()
 
-    deadline = time.time() + settings.scheduler.completion_timeout_s
-    while time.time() < deadline:
-        row = repo_jobs.get(db, job.job_id)
-        if row["pages_done"] == row["total_pages"]:
-            repo_jobs.set_status(db, job.job_id, "complete")
-            return repo_jobs.get(db, job.job_id)
-        time.sleep(0.02)
-    repo_jobs.set_status(db, job.job_id, "stuck")
-    return repo_jobs.get(db, job.job_id)
+    return completion.wait_for_settle(db, job.job_id, settings.scheduler.completion_timeout_s, 0.02)
