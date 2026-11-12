@@ -13,10 +13,6 @@ def new_invocation_id():
 
 
 def receipt(job_id, page_no, invocation_id):
-    """Receipt for one stored page result.
-
-    Receipts are the primary key of the results table and are what make the
-    at-least-once delivery from the orchestrator safe to store.
-    """
+    """Identify the invocation that produced a stored measurement."""
     raw = "/".join((str(job_id), str(page_no), str(invocation_id)))
     return hashlib.blake2b(raw.encode("utf-8"), digest_size=12).hexdigest()

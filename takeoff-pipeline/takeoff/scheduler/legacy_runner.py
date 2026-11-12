@@ -34,9 +34,8 @@ def _run_page(db, job, page_no, gate):
             break
         except TransientError:
             time.sleep(0.01 * (2 ** (attempt - 1)))
-    repo_pages.set_status(db, job.job_id, page_no, "failed")
-    repo_jobs.increment_failed(db, job.job_id)
-    return False
+    repo_pages.mark_failed(db, job.job_id, page_no)
+    return repo_pages.get(db, job.job_id, page_no)["status"] == "done"
 
 
 class _NullGate(object):

@@ -55,8 +55,7 @@ def test_renderable_pages_have_distinct_labels_and_measurement_inputs():
 
 
 def test_receipts_are_unique_per_invocation():
-    """Two deliveries of the same page must not collide in the results
-    table, otherwise the second delivery is silently dropped."""
+    """Different deliveries keep distinct receipts for tracing."""
     job = build_job("w-4", 10)
     a = _ctx(job, 5, attempt=1, rid="aaa").receipt
     b = _ctx(job, 5, attempt=2, rid="bbb").receipt

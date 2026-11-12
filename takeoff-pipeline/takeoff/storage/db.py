@@ -11,6 +11,7 @@ import time
 from contextlib import contextmanager
 
 from ..core.errors import StorageBusy
+from . import migrations
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
@@ -39,7 +40,6 @@ CREATE TABLE IF NOT EXISTS results (
     area_sqft  REAL NOT NULL,
     source     TEXT NOT NULL DEFAULT 'vision'
 );
-CREATE INDEX IF NOT EXISTS results_by_job ON results (job_id, page_no);
 """
 
 _BUSY_RETRIES = 5
@@ -51,6 +51,11 @@ class Database(object):
         self._conn.executescript(SCHEMA)
         self._conn.commit()
         self._lock = threading.RLock()
+        try:
+            migrations.ensure_unique_page_results(self)
+        except Exception:
+            self._conn.close()
+            raise
 
     @contextmanager
     def tx(self):
@@ -60,6 +65,11 @@ class Database(object):
             try:
                 yield cur
                 self._conn.commit()
+            except sqlite3.OperationalError as exc:
+                self._conn.rollback()
+                if "locked" in str(exc):
+                    raise StorageBusy(str(exc)) from exc
+                raise
             except BaseException:
                 self._conn.rollback()
                 raise

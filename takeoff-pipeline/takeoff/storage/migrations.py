@@ -32,3 +32,31 @@ def apply(db):
                 raise
         db.execute("INSERT INTO schema_version (version) VALUES (?)", (version,))
     return current_version(db)
+
+
+def ensure_unique_page_results(db):
+    """Upgrade file-backed jobs from the receipt-keyed results schema."""
+    with db.tx() as cur:
+        cur.execute("BEGIN IMMEDIATE")
+        if cur.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'one_result_per_page'"
+        ).fetchone():
+            return
+
+        # Keep the first stored measurement for each page, just as new writes do.
+        cur.execute(
+            "DELETE FROM results WHERE rowid NOT IN "
+            "(SELECT MIN(rowid) FROM results GROUP BY job_id, page_no)"
+        )
+        cur.execute("CREATE UNIQUE INDEX one_result_per_page ON results (job_id, page_no)")
+        cur.execute("DROP INDEX IF EXISTS results_by_job")
+        cur.execute(
+            "UPDATE pages SET status = 'done' WHERE status != 'done' AND EXISTS "
+            "(SELECT 1 FROM results WHERE results.job_id = pages.job_id AND results.page_no = pages.page_no)"
+        )
+        cur.execute(
+            "UPDATE jobs SET "
+            "pages_done = (SELECT COUNT(*) FROM pages WHERE pages.job_id = jobs.job_id AND status = 'done'), "
+            "pages_failed = (SELECT COUNT(*) FROM pages WHERE pages.job_id = jobs.job_id AND status = 'failed') "
+            "WHERE EXISTS (SELECT 1 FROM results WHERE results.job_id = jobs.job_id)"
+        )

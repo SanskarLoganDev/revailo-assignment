@@ -1,8 +1,7 @@
 """Per-page worker.
 
-One invocation handles one page: render it, measure it, store the result,
-advance the job counter, publish a progress event, mark the page done.
-Raises on any failure; the scheduler decides whether to retry.
+One invocation handles one page: reuse or measure it, commit the result and
+page state, then publish progress. The scheduler may retry publication.
 """
 
 from ..cache import memo
@@ -15,12 +14,9 @@ from . import progress, render
 log = get_logger("worker")
 
 
-def process_page(db, ctx):
+def _measure_page(ctx):
     job = ctx.job
-    repo_pages.bump_attempts(db, job.job_id, ctx.page_no)
-
     page = render.render_page(job, ctx.page_no)
-
     measurement = None
     key = None
     if flags.MEASUREMENT_CACHE:
@@ -30,16 +26,19 @@ def process_page(db, ctx):
         measurement = vision_client.analyze(page, ctx.gate)
         if key is not None:
             memo.put(key, measurement)
+    return measurement
 
-    stored = repo_results.record(
-        db, ctx.receipt, job.job_id, ctx.page_no, measurement.area_sqft, measurement.source
-    )
-    if stored:
-        repo_jobs.increment_done(db, job.job_id)
 
+def process_page(db, ctx):
+    job = ctx.job
+    repo_pages.bump_attempts(db, job.job_id, ctx.page_no)
+    measurement = repo_results.get_measurement(db, job.job_id, ctx.page_no)
+    if measurement is None:
+        measurement = repo_results.record_completed_page(
+            db, ctx.receipt, job.job_id, ctx.page_no, _measure_page(ctx)
+        )
     row = repo_jobs.get(db, job.job_id)
     progress.publish(job.job_id, ctx.page_no, row["pages_done"], row["total_pages"])
 
-    repo_pages.set_status(db, job.job_id, ctx.page_no, "done")
     log.debug("page %s/%s done (attempt %s)", job.job_id, ctx.page_no, ctx.attempt)
     return measurement

@@ -221,6 +221,14 @@ From `takeoff-pipeline/`, run `python -B -m pytest -q -p no:cacheprovider tests/
 
 The fix adds the rendered scale and a version prefix to the existing set fingerprint and page number. If the same key change is applied to the production memo, old entries are bypassed and can expire under the existing TTL policy. The first request for each new key will miss until the cache warms. Previously saved job results need separate investigation if historical correction is required.
 
+### Phase 2 evidence — count each logical page once
+
+From `takeoff-pipeline/`, run `python -B -m pytest -q -p no:cacheprovider tests/test_scheduler.py::test_progress_failure_does_not_double_count_a_saved_page tests/test_worker.py::test_concurrent_deliveries_count_a_page_once`. On `assessment-before-fixes`, both cases saved **2 rows** of **191.30 sq ft** and counted **2 completed pages** for one page. After the fix, both tests passed with **1 row**, **191.30 sq ft**, and **1 completed page**. The full suite reported **11 failed, 31 passed**, with the remaining failures in phases 3–8.
+
+Each result is unique by job ID and page number. SQLite commits the result, page state, and counters together. A retried notification reuses the stored result and can publish progress again. If notification retries are exhausted, the saved measurement still counts as a successful page. This design retries within the existing scheduler and does not persist pending notifications across a process restart.
+
+On first open of an older SQLite file, the migration keeps the first stored measurement for each page, removes later duplicates, and reconciles page state and job counters before the database is used. It preserves the stored job status. The retained value may still reflect a historical wrong-scale cache hit. Recovery of that value would require remeasurement. In temporary SQLite files, I verified migration of a duplicate pair, concurrent writes from two connections, rollback after a failure updating the counter, and a retry after a SQLite write lock. I also verified that two consecutive failed progress publications left one completed page and zero failed pages.
+
 ### Verify the chain, then write the report
 
 1. **Keep an unchanged baseline.** For the actual assessment, record the starting Git revision. Run the full starter suite from `takeoff-pipeline/` using `python -m pytest -q`. Keep the same new regression checks available to the baseline and fixed code, and record each exact node command such as `python -m pytest -q tests/test_regressions.py::test_retry_saves_one_page_result`. That node is a proposed test name. It does not exist yet.
