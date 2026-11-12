@@ -18,14 +18,12 @@ _cache = TTLCache(settings.cache.measurement_ttl_s)
 _hits = 0
 _misses = 0
 
-def key_for(job, page):
-    """Memo key for one page of a set."""
-    return "{}:{}".format(job.fingerprint, page.page_no)
 
-# def key_for(job, page):
-#     """Memo key for one page of a set at the rendered drawing scale."""
-#     # Older keys omit the scale and may contain measurements for a different drawing.
-#     return "v2:{}:{}:{}".format(job.fingerprint, page.page_no, page.scale)
+def key_for(job, page):
+    """Memo key for one page of a set at the rendered drawing scale."""
+    # Older keys omit the scale and may contain measurements for a different drawing.
+    return "v2:{}:{}:{}".format(job.fingerprint, page.page_no, page.scale)
+
 
 def get(key):
     global _hits, _misses
