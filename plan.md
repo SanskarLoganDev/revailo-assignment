@@ -245,6 +245,23 @@ The memo now uses a versioned digest of the actual rendered bytes within the exi
 
 The starter README describes page count as an input to the rendered bytes. In both the starter code and the phase 4 implementation, the count determines which page positions are valid and contributes to the set fingerprint used by the memo. For example, page 100 of a 200-page set and page 100 of a 500-page set produce the same bytes if sheet size and scale match, but their memo keys differ. Phase 4 preserves that behavior. The synthetic labels come from page positions, so the local harness has no sheet metadata for tracking a drawing across insertions or reordering. The starter README is preserved as the baseline description.
 
+### Phase 5 evidence — share the measurement gate across jobs
+
+From `takeoff-pipeline/`, run `python -B -m pytest -q -p no:cacheprovider tests/test_limiter.py::test_overlapping_jobs_share_vision_capacity --tb=short`. Before the fix, two overlapping six-page jobs completed all **12 measurements** but caused **2 throttles and 2 retries**. After the fix, the same test passed with **0 throttles and 0 retries**, still reaching **10 in-flight calls**. It also passed with `TAKEOFF_FLAGS__LEGACY_RUNNER=true`. The full suite reported **7 failed, 35 passed**, with the remaining failures in phases 6–8.
+
+The checked-in file retains `[vision] shared_gate = true`. The loader maps that setting to the flag the scheduler reads and also accepts `TAKEOFF_VISION__SHARED_GATE`. Environment values override file values. If both spellings appear in the same source, `[flags]` or `TAKEOFF_FLAGS__SHARED_GATE` wins, including when it is explicitly false. With no file or override, the existing default remains off. Both scheduler paths use the same process-wide gate when enabled. With the original file restored, `python -B -m pytest -q -p no:cacheprovider tests/test_limiter.py tests/test_config.py` reported **8 passed**.
+
+In a separate local probe with two concurrent six-page jobs, an injected 30 ms measurement delay, and random failures suppressed, these were the observed results. Gate time is the sum across callers. Elapsed time is wall-clock time for both jobs. These timings are illustrative local measurements.
+
+| Gate | Memo | Measurement calls | Throttles | Retries | Time acquiring gate | Elapsed |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Per job | Cold | 12 successful | 4 | 4 | 0.1 ms | 84.2 ms |
+| Shared | Cold | 12 successful | 0 | 0 | 56.6 ms | 64.7 ms |
+| Per job | Warm | 0 | 0 | 0 | 0.0 ms | 23.9 ms |
+| Shared | Warm | 0 | 0 | 0 | 0.0 ms | 21.5 ms |
+
+Cold-cache calls wait at the shared gate instead of hitting the dependency limit and retrying. Warm-cache requests skip measurement and its gate. The complaint's morning pattern still needs production traffic evidence, and separate Lambda processes still need a shared coordination mechanism.
+
 ### Verify the chain, then write the report
 
 1. **Keep an unchanged baseline.** For the actual assessment, record the starting Git revision. Run the full starter suite from `takeoff-pipeline/` using `python -m pytest -q`. Keep the same new regression checks available to the baseline and fixed code, and record each exact node command such as `python -m pytest -q tests/test_regressions.py::test_retry_saves_one_page_result`. That node is a proposed test name. It does not exist yet.

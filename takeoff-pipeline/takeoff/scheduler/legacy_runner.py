@@ -9,12 +9,12 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from ..config import settings
+from ..config import flags, settings
 from ..core.errors import PermanentError, TransientError
 from ..services import vision
 from ..storage import repo_jobs, repo_pages
 from ..workers import handler
-from . import completion
+from . import completion, dispatcher
 
 MAX_ATTEMPTS = 4
 POOL_SIZE = 24
@@ -25,11 +25,11 @@ def _bump_done(db, job_id):
     db.execute("UPDATE jobs SET pages_done = ? WHERE job_id = ?", (current + 1, job_id))
 
 
-def _run_page(db, job, page_no, gate):
+def _run_page(db, job, page_no, gate, vision_gate):
     for attempt in range(1, MAX_ATTEMPTS + 1):
         try:
             with gate:
-                handler.invoke(db, job, page_no, attempt, _NullGate())
+                handler.invoke(db, job, page_no, attempt, vision_gate)
             return True
         except PermanentError:
             break
@@ -51,11 +51,12 @@ def start_and_wait(db, job, create=True):
     if create:
         repo_jobs.create(db, job)
     gate = threading.Semaphore(vision.MAX_CONCURRENT)
+    vision_gate = dispatcher.gate_for(job) if flags.SHARED_GATE else _NullGate()
 
     def submit_all():
         with ThreadPoolExecutor(max_workers=POOL_SIZE) as pool:
             for page_no in range(1, job.total_pages + 1):
-                pool.submit(_run_page, db, job, page_no, gate)
+                pool.submit(_run_page, db, job, page_no, gate, vision_gate)
 
     threading.Thread(target=submit_all, daemon=True).start()
 

@@ -7,6 +7,9 @@ Precedence, lowest to highest:
    ``TAKEOFF_SETTINGS``)
 3. environment variables of the form ``TAKEOFF_<SECTION>__<KEY>``
 
+Within each source, ``flags.shared_gate`` takes precedence over the older
+``vision.shared_gate`` spelling.
+
 The merged result is exposed as the module-level ``settings`` object and is
 read once at import time, which mirrors how the Lambda runtime caches SSM
 parameters for the life of the container.
@@ -74,6 +77,10 @@ def _deep_merge(base, overlay):
         if not isinstance(values, dict):
             continue
         out.setdefault(section, {}).update(values)
+
+    vision = overlay.get("vision", {})
+    if "shared_gate" in vision and "shared_gate" not in overlay.get("flags", {}):
+        out["flags"]["shared_gate"] = vision["shared_gate"]
     return out
 
 
