@@ -70,7 +70,7 @@ def set_status(db, job_id, status):
 
 def list_by_status(db, status):
     rows = db.query(
-        "SELECT {} FROM jobs WHERE status = ? ORDER BY created_at".format(", ".join(_COLUMNS)),
+        "SELECT {} FROM jobs WHERE status = ?".format(", ".join(_COLUMNS)),
         (status,),
     )
-    return [_row(r) for r in rows]
+    return sorted((_row(row) for row in rows), key=lambda row: clock.parse_stamp(row["created_at"]))

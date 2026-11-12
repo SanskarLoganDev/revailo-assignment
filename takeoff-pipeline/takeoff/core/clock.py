@@ -28,8 +28,18 @@ def wall_now():
 
 
 def stamp():
-    """Timestamp string for stored rows."""
-    return wall_now().isoformat(timespec="seconds")
+    """Timestamp string with an explicit UTC offset for stored rows."""
+    return utc_now().isoformat(timespec="seconds")
+
+
+def parse_stamp(stamp):
+    """Read a stored timestamp as UTC, including legacy regional wall time."""
+    if stamp.endswith("Z"):
+        stamp = stamp[:-1] + "+00:00"
+    value = datetime.fromisoformat(stamp)
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=REGION_TZ)
+    return value.astimezone(timezone.utc)
 
 
 def monotonic():

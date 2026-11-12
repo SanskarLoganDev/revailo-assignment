@@ -1,12 +1,10 @@
-from datetime import datetime
-
 from ..config import settings
-from ..core import units
+from ..core import clock, units
 
 
 def iso_utc(stamp):
     """Render a stored timestamp for the API (RFC 3339, UTC)."""
-    return datetime.fromisoformat(stamp).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return clock.parse_stamp(stamp).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def progress_pct(row):

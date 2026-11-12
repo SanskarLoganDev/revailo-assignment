@@ -262,6 +262,14 @@ In a separate local probe with two concurrent six-page jobs, an injected 30 ms m
 
 Cold-cache calls wait at the shared gate instead of hitting the dependency limit and retrying. Warm-cache requests skip measurement and its gate. The complaint's morning pattern still needs production traffic evidence, and separate Lambda processes still need a shared coordination mechanism.
 
+### Phase 6 evidence — report the correct instant in UTC
+
+From `takeoff-pipeline/`, run `python -B -m pytest -q -p no:cacheprovider tests/test_api.py::test_job_timestamps_report_the_actual_utc_instant --tb=short`. Before phase 6, a fixed **14:00 UTC** instant appeared as **08:00Z** with a UTC−6 regional clock and **09:00Z** with UTC−5. After the fix, both cases passed with **14:00Z** in the creation and update fields. The full suite reported **5 failed, 37 passed**, with the remaining failures in phases 7 and 8.
+
+New rows store UTC with an explicit offset. The API converts offset-aware values to UTC and interprets older values without an offset using the configured deployment timezone. A reopened SQLite file containing both formats returned the correct UTC times and listed jobs in chronological order by instant. A separate check confirmed that the CLI still displays regional time.
+
+Legacy values contain no timezone or offset. Interpretation assumes the current deployment timezone matches the one that wrote the row. If clocks repeated a local hour, the parser uses the first occurrence. When regional timezone data is unavailable, the existing fixed UTC−6 fallback cannot recover daylight-saving offsets for older rows that were written with them.
+
 ### Verify the chain, then write the report
 
 1. **Keep an unchanged baseline.** For the actual assessment, record the starting Git revision. Run the full starter suite from `takeoff-pipeline/` using `python -m pytest -q`. Keep the same new regression checks available to the baseline and fixed code, and record each exact node command such as `python -m pytest -q tests/test_regressions.py::test_retry_saves_one_page_result`. That node is a proposed test name. It does not exist yet.
