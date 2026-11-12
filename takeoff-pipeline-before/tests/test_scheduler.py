@@ -1,13 +1,13 @@
 from unittest.mock import patch
 
 from takeoff.api.schemas import build_job
-from takeoff.core.errors import RenderError, VisionUnavailable
+from takeoff.core.errors import ProgressPublishError, RenderError, VisionUnavailable
 from takeoff.core.models import Measurement
 from takeoff.core.retry import RetryPolicy
 from takeoff.scheduler import backoff, dispatcher
 from takeoff.scheduler.orchestrator import run_job
 from takeoff.services import limiter
-from takeoff.storage import repo_jobs
+from takeoff.storage import repo_jobs, repo_results
 
 
 def test_small_job_completes(db):
@@ -48,3 +48,22 @@ def test_transient_errors_are_retried_then_succeed(db):
         ok = dispatcher.run_page(db, job, 1, limiter.local(1), policy)
     assert ok is True
     assert invoke.call_count == 3
+
+# Tests that a progress publication failure after saving the area cannot
+# make the same page contribute to the result and completed count twice.
+def test_progress_failure_does_not_double_count_a_saved_page(db):
+    job = build_job("progress-retry", 1)
+    repo_jobs.create(db, job)
+    policy = RetryPolicy(max_attempts=2, base_s=0.0, cap_s=0.0, jitter=False)
+    with patch(
+        "takeoff.workers.page_worker.vision_client.analyze",
+        return_value=Measurement(191.30),
+    ), patch(
+        "takeoff.workers.page_worker.progress.publish",
+        side_effect=[ProgressPublishError("progress topic unavailable"), None],
+    ):
+        dispatcher.run_page(db, job, 1, limiter.local(1), policy)
+
+    rows = repo_results.rows(db, job.job_id)
+    pages_done = repo_jobs.get(db, job.job_id)["pages_done"]
+    assert (rows, pages_done) == ([(1, 191.30)], 1)
