@@ -218,3 +218,12 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Part 2 Terraform output
+/cloud/.terraform/
+/cloud/*.tfstate
+/cloud/*.tfstate.*
+/cloud/*.tfplan
+/cloud/worker.zip
+/cloud/crash.log
+/cloud/crash.*.log
