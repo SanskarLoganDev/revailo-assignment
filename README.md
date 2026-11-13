@@ -1,4 +1,16 @@
-# Revailo technical assessment — Part 1
+# Revailo technical assessment
+
+Part 1 covers the takeoff pipeline findings and regression tests below. [Part 2 cloud proof](cloud/CLOUD-PROOF.md) contains Terraform commands, both AWS executions, the DynamoDB results, and teardown evidence.
+
+## Part 2 deployment and teardown
+
+| Stage | Evidence |
+| --- | --- |
+| Deploy | [Terraform apply added eight resources](cloud/assets/after-terraform-apply.png) · [State after apply](cloud/assets/terraform-state-list-after-apply.png) |
+| Verify | [Both executions succeeded](cloud/assets/step-function.png) · [DynamoDB returned three rows after replay](cloud/assets/dynamo-db.png) |
+| Tear down | [Terraform destroyed eight resources](cloud/assets/after-terraform-destroy.png) · [Empty state after destroy](cloud/assets/terraform-state-list-after-destroy.png) |
+
+## Part 1 — takeoff pipeline
 
 ## Run the before-and-after suites
 
