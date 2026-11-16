@@ -5,22 +5,37 @@
 - Replay finished: **2026-11-13T19:07:54.906Z**
 - Observed job ID: `revailo-smoke-1519-9476-12543`
 
-The UTC times above are converted from the timestamps in the AWS CLI output. The AWS account ID is redacted below. Run the commands in Windows Command Prompt from the repository root.
+The UTC times above are converted from the timestamps in the AWS CLI output. The AWS account ID is redacted below. The original stack was destroyed. You can review the recorded evidence directly.
+
+To reproduce the run, use **Windows Command Prompt (`cmd.exe`)** in the repository root and keep the same window open. You need Terraform, AWS CLI v2, and AWS credentials for an account where you can create, run, inspect, and delete the demo resources. Verify the account before creating anything:
+
+```bat
+aws sts get-caller-identity --output table
+```
+
+Check that `Account` and `Arn` identify the account and user or role you intend to use. The commands below use the Terraform default Region, `us-east-2`.
 
 ## Terraform checks and deployment
+
+Enter `cloud/`, where the Terraform configuration lives. `terraform init` installs the providers selected by the lock file. `terraform fmt -check` checks formatting without rewriting files, and `terraform validate` checks the configuration. Run these first:
 
 ```bat
 cd cloud
 terraform init
 terraform fmt -check
 terraform validate
-terraform apply
 ```
 
 Local implementation checks recorded a successful `terraform fmt -check` (exit code 0, no output) and `terraform validate`:
 
 ```text
 Success! The configuration is valid.
+```
+
+Run apply to review the proposed AWS changes. For a fresh deployment, expect **8 to add, 0 to change, 0 to destroy**. Type `yes` after confirming the plan matches. Apply creates the AWS resources and uploads the worker ZIP generated from `lambda/worker.py`. It does not start a workflow execution.
+
+```bat
+terraform apply
 ```
 
 The deployment plan showed `Plan: 8 to add, 0 to change, 0 to destroy.` The apply completed with this output (account ID redacted):
@@ -37,7 +52,7 @@ table_name = "revailo-takeoff-demo-results"
 
 ## Prepare the smoke input
 
-Stay in `cloud/` and keep the same CMD window open. The random suffix generates a fresh job ID for each new smoke test. Use that ID for both executions within a test.
+Stay in `cloud/`. The two `for /f` commands capture the deployed workflow ARN and table name from Terraform into CMD variables. The `set` lines choose a fresh job ID and paths under the Windows temporary directory. Each `echo ... >` line writes a JSON file. The input file tells Step Functions which pages to process. The keys file supplies the job ID for the DynamoDB query. These commands prepare the test locally.
 
 ```bat
 set "AWS_REGION=us-east-2"
@@ -51,6 +66,7 @@ set "SMOKE_KEYS=%TEMP%\%JOB_ID%-keys.json"
 echo {"job_id":"%JOB_ID%","pages":[1,2,3]}>"%SMOKE_INPUT%"
 echo {":job":{"S":"%JOB_ID%"}}>"%SMOKE_KEYS%"
 type "%SMOKE_INPUT%"
+type "%SMOKE_KEYS%"
 ```
 
 Observed Terraform outputs and job input:
@@ -61,9 +77,11 @@ revailo-takeoff-demo-results
 {"job_id":"revailo-smoke-1519-9476-12543","pages":[1,2,3]}
 ```
 
-I corrected two CMD setup errors before the successful run. The file-writing command needs `>` to redirect its output, and the AWS commands need `AWS_REGION` to be set before it is expanded. The commands above include both corrections.
+Both JSON files should show the same job ID. Keep them for both executions. The single `%A` in the loops is for interactive CMD. Use `%%A` if you move the commands into a batch file.
 
 ## First execution
+
+Start the workflow with the `-first` execution name. Step Functions invokes the worker for pages 1, 2, and 3. The loop saves the execution ARN in `FIRST_ARN`, and `describe-execution` reads its status. If AWS reports `RUNNING`, repeat only the describe command until it reports `SUCCEEDED`. For any other terminal status, inspect `Error` and `Cause` before proceeding.
 
 ```bat
 for /f "delims=" %A in ('aws stepfunctions start-execution --region %AWS_REGION% --state-machine-arn "%SFN_ARN%" --name "%JOB_ID%-first" --input "file://%SMOKE_INPUT%" --query executionArn --output text --no-cli-pager') do set "FIRST_ARN=%A"
@@ -90,7 +108,7 @@ Observed status:
 }
 ```
 
-After the execution reaches `SUCCEEDED`, query the table by the job ID. The consistent read checks the rows immediately after the workflow finishes.
+After the execution reaches `SUCCEEDED`, query the table by the job ID. The consistent read checks the latest writes, and `--query` formats the output to show the count and relevant fields. Expect three rows with page/area pairs **1/10, 2/20, and 3/30**.
 
 ```bat
 aws dynamodb query --region %AWS_REGION% --table-name "%TABLE_NAME%" --key-condition-expression "job_id = :job" --expression-attribute-values "file://%SMOKE_KEYS%" --consistent-read --query "{Count:Count,Rows:Items[].{JobId:job_id.S,Page:page_no.N,AreaSqFt:area_sqft.N}}" --output json --no-cli-pager
@@ -111,7 +129,7 @@ Observed output:
 
 ## Replay
 
-A new execution name starts a separate workflow run. The same input file keeps the job ID and page keys identical.
+Start a second execution using the `-replay` name and the same input file. The new name makes this a separate workflow run. The unchanged job ID and page numbers make the worker encounter the existing rows. The loop stores the new ARN in `REPLAY_ARN`. Repeat the describe command if the status is still `RUNNING`, and proceed once it reaches `SUCCEEDED`.
 
 ```bat
 for /f "delims=" %A in ('aws stepfunctions start-execution --region %AWS_REGION% --state-machine-arn "%SFN_ARN%" --name "%JOB_ID%-replay" --input "file://%SMOKE_INPUT%" --query executionArn --output text --no-cli-pager') do set "REPLAY_ARN=%A"
@@ -138,7 +156,7 @@ Observed status:
 }
 ```
 
-After the replay reaches `SUCCEEDED`, run the same query:
+Run the same query and compare the count, page numbers, and areas with the first result. Expect the same three rows and values.
 
 ```bat
 aws dynamodb query --region %AWS_REGION% --table-name "%TABLE_NAME%" --key-condition-expression "job_id = :job" --expression-attribute-values "file://%SMOKE_KEYS%" --consistent-read --query "{Count:Count,Rows:Items[].{JobId:job_id.S,Page:page_no.N,AreaSqFt:area_sqft.N}}" --output json --no-cli-pager
@@ -192,7 +210,7 @@ aws_sfn_state_machine.workflow
 
 ![Terraform state listed eight AWS resources and three data sources before teardown](assets/terraform-state-list-after-apply.png)
 
-Run teardown with the same AWS account and Region. Keep the workflow ARN and table name in the CMD variables for the service checks after the outputs are removed from state.
+After saving both executions and query results, run teardown with the same AWS account and Region. Review the plan for the eight demo resources, then type `yes` to delete them, including the table and its test rows. Keep the workflow ARN and table name in the CMD variables for the service checks after the outputs are removed from state. If the smoke run fails, capture the error and still tear down the demo resources.
 
 ```bat
 terraform destroy -var "aws_region=%AWS_REGION%"
@@ -210,7 +228,7 @@ After destroy, `terraform state list` returned no entries.
 
 ![Terraform state list returned no entries after destroy](assets/terraform-state-list-after-destroy.png)
 
-These service checks verify the resource names directly in AWS:
+The following read-only AWS commands check the exact state machine, function, table, and roles. The log group lookup checks its name prefix. The final Terraform command checks the local state. Use the responses in the table below to distinguish confirmed removal from a permission error or a resource still being deleted.
 
 ```bat
 aws stepfunctions describe-state-machine --region %AWS_REGION% --state-machine-arn "%SFN_ARN%"

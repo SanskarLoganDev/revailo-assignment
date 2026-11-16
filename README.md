@@ -1,6 +1,6 @@
 # Revailo technical assessment
 
-Part 1 covers the takeoff pipeline findings and regression tests below. [Part 2 cloud proof](cloud/CLOUD-PROOF.md) contains Terraform commands, both AWS executions, the DynamoDB results, and teardown evidence.
+The [Part 1 walkthrough](#part-1--takeoff-pipeline) runs locally and needs no AWS credentials. The [Part 2 cloud proof](cloud/CLOUD-PROOF.md) records the completed AWS deployment, both executions, the DynamoDB results, and verified teardown. Reviewers can read that evidence without redeploying. To reproduce it in their own AWS account, follow the commands in the proof document.
 
 ## Part 2 deployment and teardown
 
@@ -12,7 +12,7 @@ Part 1 covers the takeoff pipeline findings and regression tests below. [Part 2 
 
 ## Part 1 — takeoff pipeline
 
-## Run the before-and-after suites
+### Run the before-and-after suites
 
 This submission uses **test-driven development**. I reproduced each defect with a failing regression before changing the application code, then reran the same regression after the fix and ran the full suite to check for unintended changes. The tests use controlled inputs, injected failures, or synchronized workers so they can reproduce specific behavior without relying on chance.
 
@@ -21,23 +21,35 @@ This submission uses **test-driven development**. I reproduced each defect with 
 | `takeoff-pipeline-before/` | Original backend behavior with the regression tests | **14 failed, 28 passed** |
 | `takeoff-pipeline/` | Fixed backend with the same regression cases | **42 passed** |
 
-From the repository root, install pytest into your Python environment if needed and run both copies. I verified these suites with Python 3.13.13 and pytest 9.1.1. Each directory contains its own application, settings, and tests. No AWS credentials or Git checkout are needed.
+Run the following in **Windows Command Prompt** from the repository root. I verified the suites with Python 3.13.13 and pytest 9.1.1. Each directory contains its own application, settings, and tests.
 
-```powershell
-python -m pip install pytest
+**1. Set up the test environment.** Create and activate a local virtual environment, then install pytest into it. The application itself uses the Python standard library. If pytest is already available in your preferred environment, skip this step.
 
+```bat
+python -m venv .venv
+call .venv\Scripts\activate.bat
+python -m pip install pytest==9.1.1
+```
+
+**2. Run the before suite.** Change into the original application copy and run its full test suite, including the new regressions. Expect **14 failed, 28 passed** and exit code **1**. The failures reproduce the defects described below, so continue to the next step.
+
+```bat
 cd takeoff-pipeline-before
 python -B -m pytest -q -p no:cacheprovider --tb=short
+```
 
+**3. Run the fixed suite.** From the before folder, switch to its sibling and run the same tests against the fixes. Expect **42 passed** and exit code **0**.
+
+```bat
 cd ../takeoff-pipeline
 python -B -m pytest -q -p no:cacheprovider --tb=short
 ```
 
-The first test command deliberately exits with code 1. The `assessment-before-fixes` tag identifies the original failing-test baseline at commit `20b2670`. Commit `28f7ebe` contains the completed application fixes. The starter assignment, protected vision fixture, and original application README are preserved. [Assignment](ASSIGNMENT.md) · [Application entry points](takeoff-pipeline/README.md)
+In both commands, `-B` suppresses Python bytecode files, `-q` keeps the output short, `-p no:cacheprovider` prevents pytest from writing its cache, and `--tb=short` keeps failure traces compact. The `assessment-before-fixes` tag identifies the original failing-test baseline at commit `20b2670`. Commit `28f7ebe` contains the completed application fixes. Git is optional for running either copy. [Assignment](ASSIGNMENT.md) · [Application entry points](takeoff-pipeline/README.md)
 
-For a CLI smoke run, use the following command from the fixed folder. Page 97 is deliberately unreadable in the fixture. The summary reports successful measurements separately from failed pages.
+**4. Try the CLI (optional).** From the fixed folder, process a synthetic 97-page job at drawing scale 48 using the default in-memory database. The job ID labels this run in the output. Page 97 is deliberately unreadable, so the summary reports successful measurements separately from the failed page.
 
-```powershell
+```bat
 python -B -m scripts.run_job --pages 97 --scale 48 --job-id review-demo
 ```
 
@@ -47,7 +59,7 @@ The fixed smoke run exited **0** and reported `status=complete`, **96 measured p
 
 The highest-impact issues silently changed quantities. Completion and throttling affected when customers could use the results. The API findings round out the local investigation. The order reflects impact and exposure suggested by the reproduction. Customer job data was unavailable, so incident frequency and attribution are unknown.
 
-Run each command below from **each** of the two application folders. The observations are from the local fixture, where areas are synthetic.
+To reproduce an individual finding, run its command from **each** of the two application folders. A `tests/file.py::test_name` argument selects that specific test, while `tests/test_completion.py` runs both completion tests in that file. The selected regressions fail in the before copy and pass in the fixed copy. The observations are from the local fixture, where areas are synthetic.
 
 ### 1. A retried page could inflate the total
 
@@ -57,7 +69,7 @@ Run each command below from **each** of the two application folders. The observa
 
 **Fix.** SQLite enforces one result per `(job_id, page_no)` and commits the result, page state, and counters together. A retry reads the saved measurement and can publish progress again. If progress retries are exhausted, the saved measurement still counts. On opening an older SQLite file, the migration keeps the first result per page, removes later duplicates, and reconciles page state and counts. It cannot determine whether the retained area was originally measured against the right drawing.
 
-```powershell
+```bat
 python -B -m pytest -q -p no:cacheprovider tests/test_scheduler.py::test_progress_failure_does_not_double_count_a_saved_page tests/test_worker.py::test_concurrent_deliveries_count_a_page_once
 ```
 
@@ -69,7 +81,7 @@ python -B -m pytest -q -p no:cacheprovider tests/test_scheduler.py::test_progres
 
 **Fix.** The final cache key includes the existing set fingerprint and a versioned digest of the rendered input, which includes scale. The new key bypasses old entries. A controlled re-upload of an identical 500-page set still produced **495 cache hits** and required no additional measurement calls.
 
-```powershell
+```bat
 python -B -m pytest -q -p no:cacheprovider tests/test_cache.py::test_jobs_at_different_scales_use_their_own_measurements
 ```
 
@@ -81,7 +93,7 @@ python -B -m pytest -q -p no:cacheprovider tests/test_cache.py::test_jobs_at_dif
 
 **Fix.** Both scheduler paths settle when successful and permanently failed pages together account for all submitted pages. `complete` means every page has an outcome. The measured-page and failed-page counts tell the customer whether the total is partial.
 
-```powershell
+```bat
 python -B -m pytest -q -p no:cacheprovider tests/test_completion.py
 ```
 
@@ -93,7 +105,7 @@ python -B -m pytest -q -p no:cacheprovider tests/test_completion.py
 
 **Fix.** One zero-based calculation assigns A-01 through A-100, then B-01 onward. The five intentionally unreadable pages stay unreadable. This change alters some synthetic fixture values. Previously saved areas still represent their original inputs and would require remeasurement. The renderer continues to produce the same bytes for a shared position across sets that differ only in page count. The set fingerprint keeps their cache entries separate.
 
-```powershell
+```bat
 python -B -m pytest -q -p no:cacheprovider tests/test_worker.py::test_renderable_pages_have_distinct_labels_and_measurement_inputs
 ```
 
@@ -105,7 +117,7 @@ python -B -m pytest -q -p no:cacheprovider tests/test_worker.py::test_renderable
 
 **Fix.** The settings loader maps the shipped setting to the flag dispatch reads. Environment overrides still win over file settings, and the canonical spelling wins when both occur in the same source. Both scheduler paths now share the process-wide gate when enabled.
 
-```powershell
+```bat
 python -B -m pytest -q -p no:cacheprovider tests/test_limiter.py::test_overlapping_jobs_share_vision_capacity
 ```
 
@@ -119,7 +131,7 @@ In a separate local probe with an injected 30 ms measurement delay, cold-cache e
 
 **Fix.** SQLite chooses the winning insert and creates its page rows in one transaction. Only the winning request starts processing. A replay returns the existing job.
 
-```powershell
+```bat
 python -B -m pytest -q -p no:cacheprovider tests/test_api.py::test_concurrent_submissions_of_same_id_are_idempotent
 ```
 
@@ -131,7 +143,7 @@ python -B -m pytest -q -p no:cacheprovider tests/test_api.py::test_concurrent_su
 
 **Fix.** Validate that the exact decoded numeric value is finite and integral before converting it. Valid whole numbers such as `48`, `48.0`, and `"4.8e1"` remain accepted.
 
-```powershell
+```bat
 python -B -m pytest -q -p no:cacheprovider tests/test_api.py::test_submit_rejects_invalid_integer_fields
 ```
 
@@ -143,7 +155,7 @@ python -B -m pytest -q -p no:cacheprovider tests/test_api.py::test_submit_reject
 
 **Fix.** New rows store an explicit UTC offset. The API interprets older offset-free rows using the configured deployment timezone, while the CLI still displays regional time. Older rows cannot identify which occurrence of a repeated local hour was intended. The parser uses the first occurrence. A fixed timezone fallback also cannot reconstruct historical daylight-saving offsets that were never stored.
 
-```powershell
+```bat
 python -B -m pytest -q -p no:cacheprovider tests/test_api.py::test_job_timestamps_report_the_actual_utc_instant
 ```
 
@@ -155,7 +167,7 @@ python -B -m pytest -q -p no:cacheprovider tests/test_api.py::test_job_timestamp
 
 **Fix.** Cache and background-run tracking now use the database instance and job ID. The local `wait` helper tracks work started through that instance.
 
-```powershell
+```bat
 python -B -m pytest -q -p no:cacheprovider tests/test_api.py::test_job_status_cache_is_scoped_to_the_database
 ```
 
@@ -171,7 +183,9 @@ The following six checks passed in both copies. They distinguish working compone
 | Unstable rendering of the same page | Two renders of page 4 of the same set produced identical bytes. The collision involved different page positions. |
 | A broken semaphore | A gate configured for **3** reached a peak of **3** with **12** callers. The failing configuration gave jobs separate gates. |
 
-```powershell
+Run this command in either pipeline folder to repeat just those checks. Expect **6 passed** in each copy.
+
+```bat
 python -B -m pytest -q -p no:cacheprovider tests/test_totals.py tests/test_storage.py::test_increment_done_is_exact_under_contention tests/test_storage.py::test_duplicate_receipt_is_not_stored_twice tests/test_worker.py::test_render_is_stable_for_the_same_page tests/test_limiter.py::test_gate_bounds_concurrency
 ```
 
