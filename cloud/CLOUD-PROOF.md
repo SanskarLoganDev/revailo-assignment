@@ -238,4 +238,4 @@ The destroy output separately records removal of both inline IAM policies.
 
 ## What remains unverified
 
-The smoke test covers a successful run followed by a successful replay. Recovery from partial execution remains unverified. Next, I would interrupt a run after only some pages were saved, then verify that replay adds only the missing pages and preserves the existing results.
+The live smoke test verified a successful run and replay. We did not test the case where DynamoDB saves a page result but Lambda fails before reporting success to Step Functions. Manually stopping the workflow would leave the timing of the write to chance. To reproduce the failure reliably, I would inject an error immediately after a selected page's write, confirm which rows were saved, then replay the same job with the error disabled. The replay should succeed, preserve the existing rows, and add only the missing pages.
