@@ -225,5 +225,6 @@ __marimo__/
 /cloud/*.tfstate.*
 /cloud/*.tfplan
 /cloud/worker.zip
+/cloud/ocr_worker.zip
 /cloud/crash.log
 /cloud/crash.*.log

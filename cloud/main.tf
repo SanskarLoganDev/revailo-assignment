@@ -24,6 +24,7 @@ data "aws_partition" "current" {}
 locals {
   name         = "revailo-takeoff-demo"
   worker_name  = "${local.name}-worker"
+  ocr_name     = "${local.name}-ocr"
   account_id   = data.aws_caller_identity.current.account_id
   workflow_arn = "arn:${data.aws_partition.current.partition}:states:${var.aws_region}:${local.account_id}:stateMachine:${local.name}"
 }
@@ -79,7 +80,7 @@ resource "aws_iam_role" "workflow" {
   })
 }
 
-# Lets the workflow invoke only the page worker Lambda.
+# Lets the workflow invoke its measurement and OCR Lambdas.
 resource "aws_iam_role_policy" "workflow" {
   name = "invoke-page-worker"
   role = aws_iam_role.workflow.name
@@ -88,7 +89,7 @@ resource "aws_iam_role_policy" "workflow" {
     Statement = [{
       Effect   = "Allow"
       Action   = "lambda:InvokeFunction"
-      Resource = aws_lambda_function.worker.arn
+      Resource = [aws_lambda_function.worker.arn, aws_lambda_function.ocr.arn]
     }]
   })
 }
@@ -141,14 +142,139 @@ resource "aws_lambda_function" "worker" {
   depends_on = [aws_iam_role_policy.worker]
 }
 
-# Runs a Standard workflow with one worker invocation per page in the input.
+# Stores uploaded page images and the text extracted from each page.
+resource "aws_s3_bucket" "ocr" {
+  bucket_prefix = "${local.ocr_name}-"
+}
+
+# Keeps both the drawing images and text private.
+resource "aws_s3_bucket_public_access_block" "ocr" {
+  bucket = aws_s3_bucket.ocr.id
+
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
+# Encrypts the input and output objects at rest with S3-managed keys.
+resource "aws_s3_bucket_server_side_encryption_configuration" "ocr" {
+  bucket = aws_s3_bucket.ocr.id
+
+  rule {
+    apply_server_side_encryption_by_default {
+      sse_algorithm = "AES256"
+    }
+  }
+}
+
+# Lambda assumes this separate role when extracting text from a page.
+resource "aws_iam_role" "ocr" {
+  name = local.ocr_name
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Action    = "sts:AssumeRole"
+      Principal = { Service = "lambda.amazonaws.com" }
+    }]
+  })
+}
+
+# Stores the shared lease that admits one OCR caller across workflow executions.
+resource "aws_dynamodb_table" "ocr_gate" {
+  name         = "${local.ocr_name}-gate"
+  billing_mode = "PAY_PER_REQUEST"
+  hash_key     = "gate_name"
+
+  attribute {
+    name = "gate_name"
+    type = "S"
+  }
+}
+
+# Allows OCR, access to the dedicated S3 bucket, and writes to its log group.
+resource "aws_iam_role_policy" "ocr" {
+  name = "read-pages-and-write-ocr-text"
+  role = aws_iam_role.ocr.name
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = "textract:DetectDocumentText"
+        Resource = "*"
+      },
+      {
+        Effect   = "Allow"
+        Action   = "s3:ListBucket"
+        Resource = aws_s3_bucket.ocr.arn
+      },
+      {
+        Effect   = "Allow"
+        Action   = "s3:GetObject"
+        Resource = ["${aws_s3_bucket.ocr.arn}/inputs/*", "${aws_s3_bucket.ocr.arn}/*.txt"]
+      },
+      {
+        Effect   = "Allow"
+        Action   = "s3:PutObject"
+        Resource = "${aws_s3_bucket.ocr.arn}/*.txt"
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["dynamodb:UpdateItem", "dynamodb:DeleteItem"]
+        Resource = aws_dynamodb_table.ocr_gate.arn
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+        Resource = "${aws_cloudwatch_log_group.ocr.arn}:log-stream:*"
+      }
+    ]
+  })
+}
+
+# Keeps OCR call and reuse logs for the smoke test and troubleshooting.
+resource "aws_cloudwatch_log_group" "ocr" {
+  name              = "/aws/lambda/${local.ocr_name}"
+  retention_in_days = 7
+}
+
+# Packages the OCR worker separately so changes update only its Lambda code.
+data "archive_file" "ocr" {
+  type        = "zip"
+  source_file = "${path.module}/lambda/ocr_worker.py"
+  output_path = "${path.module}/ocr_worker.zip"
+}
+
+# Runs the OCR worker and points every invocation to the shared gate table.
+resource "aws_lambda_function" "ocr" {
+  function_name    = local.ocr_name
+  role             = aws_iam_role.ocr.arn
+  runtime          = "python3.13"
+  handler          = "ocr_worker.handler"
+  filename         = data.archive_file.ocr.output_path
+  source_code_hash = data.archive_file.ocr.output_base64sha256
+  timeout          = 45
+
+  environment {
+    variables = {
+      OCR_BUCKET     = aws_s3_bucket.ocr.id
+      OCR_GATE_TABLE = aws_dynamodb_table.ocr_gate.name
+    }
+  }
+
+  depends_on = [aws_iam_role_policy.ocr]
+}
+
+# Measures all pages, then runs OCR for jobs that opt in.
 resource "aws_sfn_state_machine" "workflow" {
   name     = local.name
   role_arn = aws_iam_role.workflow.arn
   type     = "STANDARD"
   definition = jsonencode({
     StartAt        = "MeasurePages"
-    TimeoutSeconds = 60
+    TimeoutSeconds = var.workflow_timeout_seconds
     States = {
       MeasurePages = {
         Type           = "Map"
@@ -170,7 +296,57 @@ resource "aws_sfn_state_machine" "workflow" {
           }
         }
         ResultPath = null
+        Next       = "ShouldOcrPages"
+      }
+      ShouldOcrPages = {
+        Type = "Choice"
+        Choices = [{
+          And = [
+            { Variable = "$.ocr_enabled", IsPresent = true },
+            { Variable = "$.ocr_enabled", BooleanEquals = true }
+          ]
+          Next = "OcrPages"
+        }]
+        Default = "Finished"
+      }
+      OcrPages = {
+        Type           = "Map"
+        ItemsPath      = "$.pages"
+        MaxConcurrency = 1
+        ItemSelector = {
+          "job_id.$"  = "$.job_id"
+          "page_no.$" = "$$.Map.Item.Value"
+        }
+        ItemProcessor = {
+          ProcessorConfig = { Mode = "INLINE" }
+          StartAt         = "OcrPage"
+          States = {
+            OcrPage = {
+              Type     = "Task"
+              Resource = aws_lambda_function.ocr.arn
+              Retry = [{
+                ErrorEquals = [
+                  "Lambda.TooManyRequestsException",
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException",
+                  "RetryableOcrError"
+                ]
+                IntervalSeconds = 2
+                MaxAttempts     = 8
+                BackoffRate     = 2
+                MaxDelaySeconds = 20
+                JitterStrategy  = "FULL"
+              }]
+              End = true
+            }
+          }
+        }
+        ResultPath = null
         End        = true
+      }
+      Finished = {
+        Type = "Succeed"
       }
     }
   })

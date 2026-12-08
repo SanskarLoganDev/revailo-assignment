@@ -359,3 +359,122 @@ The AWS assignment starts from a JSON job and implements a small, independent pa
  [Terraform] creates and destroys the workflow, function, table,
              IAM roles and permissions, and any managed log group.
 ```
+
+## 8. Follow-up task — OCR and save each page’s text to S3
+
+### What the request means
+
+OCR stands for **optical character recognition**. It reads letters and numbers visible in an image and returns them as text. For example, if a picture of page 1 visibly says `FIRST FLOOR` and `OFFICE 101`, the OCR output is a text file with those two lines. The existing Lambda still writes the demo area of `10` to DynamoDB for page 1. The page image, the area row, and the detected text are separate outputs or inputs of the workflow.
+
+The current AWS workflow receives `{"job_id":"demo-123","pages":[1,2,3]}` and ends after `MeasurePages`. Those page numbers identify the work but contain no image data. Start with one genuinely readable PNG per page, uploaded to private S3 before execution. If an upstream application already uploads pages, have it supply those objects using the same key convention. This plan assumes the caller supplies individual pages and that “Google search only” refers to research. AWS hosting does not specify an OCR provider. This plan proposes Amazon Textract. Confirm the provider before implementation if that phrase was intended to require Google Cloud Vision or if the caller has a specific OCR service already.
+
+### Proposed workflow and input
+
+```text
+[Caller uploads PNG pages] --------------------------> [Private S3 bucket]
+                                                              | source images
+[Caller starts Standard Step Functions]                       |
+                    |                                         |
+              [MeasurePages] -> [Measurement Lambda] -> [DynamoDB areas]
+                    |
+              [OCR enabled?] -- no --> [Finish original workflow]
+                    |
+                   yes
+                    v
+              [OcrPages Map] -> [OCR Lambda reads source from S3]
+                                      |               |
+                                      |       [Textract DetectDocumentText]
+                                      v
+                             [S3: job_id_page_number.txt]
+```
+
+For an OCR run, the caller starts the state machine with `{"job_id":"ocr-demo","pages":[1,2],"ocr_enabled":true}`. The measurement Map finishes first. The appended Choice sends OCR-enabled jobs to a second Map. Each OCR iteration receives `job_id` and one `page_no`. An input with no `ocr_enabled` field takes the original route. Keep both Map results discarded so the original execution output shape is preserved and images and recognized text stay out of Step Functions state.
+
+| Job and page | Uploaded S3 key | DynamoDB area | Output S3 key |
+| --- | --- | ---: | --- |
+| `ocr-demo`, page `1` | `inputs/ocr-demo/1.png` | 10 sq ft | `ocr-demo_1.txt` |
+| `ocr-demo`, page `2` | `inputs/ocr-demo/2.png` | 20 sq ft | `ocr-demo_2.txt` |
+
+Use a dedicated, private S3 bucket in the same Region as Textract. `DetectDocumentText` can read an S3 object and returns text as `LINE` and `WORD` blocks. Keep each nonempty `LINE` block's text in service response order, join lines with newlines, and upload UTF-8 with content type `text/plain; charset=utf-8`. If a readable page has no detected lines, save an empty text object so a blank page has an explicit result. Use PNG files under 5 MB for the first implementation. The general synchronous Textract quota lists 10 MB, while the `Document` API reference lists 5 MB for S3 input. Synchronous PDF and TIFF inputs are limited to one page. A caller with a multi-page PDF would have to supply individual page images or agree on a separate PDF workflow. [Textract DetectDocumentText](https://docs.aws.amazon.com/textract/latest/APIReference/API_DetectDocumentText.html) · [Textract S3Object](https://docs.aws.amazon.com/textract/latest/APIReference/API_S3Object.html) · [Document API](https://docs.aws.amazon.com/textract/latest/dg/API_Document.html) · [Textract input limits](https://docs.aws.amazon.com/textract/latest/dg/limits-document.html)
+
+### Concurrency, request rate, and retries
+
+**Concurrency** counts work happening at the same instant. **Request rate** counts calls started per second. For example, two executions with a Map cap of one can each start an OCR worker, so there can still be two workers. Even a single worker can make several requests per second if the service responds quickly and the next worker starts immediately. AWS currently lists the default Ohio `DetectDocumentText` quota as **10 requests per second per account in that Region**. Confirm the account's applied quota and available Lambda concurrency in Service Quotas before setting either limit. The old simulated measurement service's ten in-flight limit is unrelated. [AWS Textract quotas](https://docs.aws.amazon.com/general/latest/gr/textract.html) · [Inline Map concurrency](https://docs.aws.amazon.com/step-functions/latest/dg/state-map-inline.html)
+
+| Option | How it works | When to choose it |
+| --- | --- | --- |
+| Shared DynamoDB slot and paced calls | Use `OcrPages.MaxConcurrency = 1` in each execution. Across executions, workers acquire the same DynamoDB slot with a conditional write. The worker waits at least one second before each call and allows one SDK attempt. Step Functions owns retries. | Implemented for this account. The applied Lambda concurrency quota is 10, below the capacity needed to reserve one function slot. The applied Textract quota is 10 requests per second in Ohio. |
+| Reserved Lambda concurrency and paced calls | Use `OcrPages.MaxConcurrency = 1` and reserve one concurrent invocation of the single OCR Lambda. Pace new calls and retry when the Lambda is busy. | A simpler configuration when the account has room to reserve a slot. |
+| Shared rate limiter or queue with a paced consumer | Route all callers that share the quota through a single admission authority. Use a shared rate limiter when multiple workers need to run at once, or have a paced queue consumer. If using a queue, the workflow must still wait for the page results before reporting success. | Useful for sustained overlap, higher throughput, or multiple functions or environments sharing the same account and Region quota. |
+| Textract asynchronous workflow | Submit the original multi-page PDF and retrieve results when Textract finishes, then group lines by page and write a text object per page. Budget for the separate start, get, and asynchronous-job quotas. | Consider when upstream delivers whole PDFs and page images are unavailable. Adds completion handling and result pagination. |
+
+Each fresh OCR attempt acquires a 60-second lease on the same DynamoDB item before calling Textract. The worker releases the lease after the service responds, with a condition that only the owner can release it. If a network error leaves the outcome uncertain, the lease stays in place until expiry. This lets the demo recover from a stopped Lambda, whose own timeout is 45 seconds. The timer cannot prove how long an upstream call kept running. A production system with an absolute upstream in-flight cap would need confirmation from the upstream service before releasing an uncertain slot. The one-second wait inside the lease keeps this stack's request starts at least about one second apart. Other Textract callers in the account need their own quota headroom or must share admission.
+
+If two jobs arrive together, one holds the slot and the other retries its OCR **Task** with bounded backoff and jitter. The Task also retries transient Textract and S3 errors, including S3 `409`, and Lambda service errors. Missing input, unsupported image, conflicting source, and permissions errors surface in the execution. The workflow timeout defaults to 300 seconds for small batches and can be adjusted based on batch size and retry budget. [Lambda reserved concurrency](https://docs.aws.amazon.com/lambda/latest/dg/configuration-concurrency.html) · [Step Functions error handling and retries](https://docs.aws.amazon.com/step-functions/latest/dg/concepts-error-handling.html) · [SDK retry settings](https://docs.aws.amazon.com/sdkref/latest/guide/feature-retry-behavior.html)
+
+### Build and test sequence
+
+1. **Establish the page contract.** Validate the OCR job ID and positive integer page number before constructing S3 keys. Limit job IDs to 1–64 characters made up of letters, digits, underscores, and hyphens. Treat uploaded input objects as immutable for a job. Upload them with `If-None-Match: *` and use a fresh job ID for corrected drawings. The two sample PNGs under `cloud/assets/` have different large, high-contrast text.
+2. **Write the OCR worker and targeted tests.** Add `cloud/lambda/ocr_worker.py`. Stub S3 and Textract in local tests. Verify line extraction and UTF-8 output, blank pages, filenames, missing input, a transient error, and replay. Read the source object's ETag and keep the source key and ETag as metadata on its text object. If the text object already exists with matching source metadata, return success without another Textract call. Reject a metadata mismatch. Use conditional `PutObject(IfNoneMatch="*")` so two deliveries cannot overwrite each other's result. On a `412`, verify the winning object's source metadata before treating the request as a replay. If the execution stops after some pages are written, rerunning with the same job ID and input can reuse saved pages and fill in missing ones. If it stops after Textract replies and before S3 commits the text, replay may call Textract again. [S3 conditional writes](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html)
+3. **Extend Terraform in its current layout.** In `cloud/main.tf`, attach the Choice and OCR Map after `MeasurePages`. Give OCR its own Lambda and IAM role. Package it with `archive_file`, use its ZIP hash for code updates on `terraform apply`, and ignore the generated ZIP in the root `.gitignore`. Add the encrypted private S3 bucket, the DynamoDB gate table, and the OCR CloudWatch log group. Scope storage and log permissions to this stack. Add the OCR function ARN to the workflow's invoke policy, the workflow timeout in `cloud/variables.tf`, and `ocr_bucket_name` in `cloud/outputs.tf`.
+4. **Verify compatibility and failure behavior.** Run the existing tests, OCR worker tests, and Terraform format and validate checks. Cover a measurement-only input, one OCR-enabled first run, an identical replay in a new execution, and two overlapping OCR jobs with different IDs. Prove partial recovery with a two-page job using only page 1 initially. With the OCR Map running sequentially, page 1's text should be saved before page 2 fails for missing input. Upload page 2 and replay. Check page 1's `LastModified` and the worker reuse log, then verify page 2 appears. Inspect execution history for a busy slot retry and CloudWatch log timestamps for Textract calls and reused objects. Use page and job IDs for tracing without logging recognized text.
+
+### AWS deployment and smoke test (Windows Command Prompt)
+
+Use the intended test account and Terraform state. Check the plan before applying, especially if there is a running stack. AWS credentials should already be configured through the CLI. Terraform packages both workers on its own. To run the local OCR tests from `cloud`, use `python -m venv .venv`, `.venv\Scripts\python.exe -m pip install -r requirements.txt`, and `.venv\Scripts\python.exe -B -m unittest discover -s tests -v`.
+
+1. **Confirm where Terraform will deploy.** From the repository root, enter `cloud`, check the AWS account, and use the same Region for Terraform and the AWS CLI. Verify the applied Textract and Lambda quotas in the AWS console for this Region.
+
+   ```bat
+   cd cloud
+   set "AWS_REGION=us-east-2"
+   aws sts get-caller-identity --region %AWS_REGION% --no-cli-pager
+   ```
+
+2. **Validate, preview, and deploy.** `init` prepares providers, `fmt` and `validate` check the configuration, and `plan` shows the changes. `apply` creates or updates the stack and uploads the Terraform-packaged Lambda code. The prompt lets you confirm the reviewed changes.
+
+   ```bat
+   terraform init
+   terraform fmt -check
+   terraform validate
+   terraform plan -var="aws_region=%AWS_REGION%" -out=ocr.tfplan
+   terraform apply ocr.tfplan
+   for /f "delims=" %A in ('terraform output -raw state_machine_arn') do set "SFN_ARN=%A"
+   for /f "delims=" %A in ('terraform output -raw ocr_bucket_name') do set "OCR_BUCKET=%A"
+   ```
+
+3. **Upload a sample page and start OCR.** The included PNG contains `FIRST FLOOR` and `OFFICE 101` in large text. `put-object` saves the image under the path the worker expects. The JSON file tells the workflow which job and page to process and enables OCR. `start-execution` returns the ARN for a specific run.
+
+   ```bat
+   set "JOB_ID=ocr-demo-%RANDOM%-%RANDOM%"
+   set "PAGE_FILE=assets\ocr-page-1.png"
+   set "OCR_INPUT=%TEMP%\%JOB_ID%-input.json"
+   aws s3api put-object --region %AWS_REGION% --bucket "%OCR_BUCKET%" --key "inputs/%JOB_ID%/1.png" --body "%PAGE_FILE%" --content-type image/png --if-none-match "*" --no-cli-pager
+   >"%OCR_INPUT%" echo {"job_id":"%JOB_ID%","pages":[1],"ocr_enabled":true}
+   for /f "delims=" %A in ('aws stepfunctions start-execution --region %AWS_REGION% --state-machine-arn "%SFN_ARN%" --name "%JOB_ID%-first" --input "file://%OCR_INPUT%" --query executionArn --output text --no-cli-pager') do set "FIRST_ARN=%A"
+   ```
+
+4. **Read the result.** Repeat `describe-execution` until it reaches `SUCCEEDED`, or inspect the failing step if it reports a terminal error. Read the S3 object to verify its contents. Keep the object's metadata to compare with replay. Use the existing DynamoDB smoke commands in `cloud/CLOUD-PROOF.md` to check the area row using the same job ID.
+
+   ```bat
+   aws stepfunctions describe-execution --region %AWS_REGION% --execution-arn "%FIRST_ARN%" --query "{Status:status,Error:error,Cause:cause}" --no-cli-pager
+   aws s3 cp "s3://%OCR_BUCKET%/%JOB_ID%_1.txt" - --region %AWS_REGION% --no-cli-pager
+   aws s3api head-object --region %AWS_REGION% --bucket "%OCR_BUCKET%" --key "%JOB_ID%_1.txt" --query "{Modified:LastModified,ETag:ETag,Source:Metadata}" --no-cli-pager
+   ```
+
+5. **Verify replay and overlapping executions.** Start again with the same JSON file and a new execution name. After `SUCCEEDED`, repeat the S3 checks. Expect the same text object and a reuse entry in the OCR worker's logs. Run the two-page partial-recovery case and the overlapping-job case separately. Save the execution statuses, S3 keys and contents, DynamoDB query output, and CloudWatch observations as deployment evidence.
+
+   ```bat
+   for /f "delims=" %A in ('aws stepfunctions start-execution --region %AWS_REGION% --state-machine-arn "%SFN_ARN%" --name "%JOB_ID%-replay" --input "file://%OCR_INPUT%" --query executionArn --output text --no-cli-pager') do set "REPLAY_ARN=%A"
+   aws stepfunctions describe-execution --region %AWS_REGION% --execution-arn "%REPLAY_ARN%" --query "{Status:status,Error:error,Cause:cause}" --no-cli-pager
+   ```
+
+6. **Decide whether the stack stays deployed.** For a temporary test, save proof first. S3 requires an empty bucket for deletion, so remove the tracked test inputs and outputs from the dedicated test bucket, then run `terraform destroy -var "aws_region=%AWS_REGION%"` on the test stack. Use `terraform state list` and AWS lookups to confirm cleanup. If this stack is expected to remain available, leave it running and retain the output bucket and verification details.
+
+### Verified in AWS
+
+- Terraform created 16 resources in Ohio (`us-east-2`). The stack remains deployed. All 42 existing local tests and 11 OCR worker tests passed.
+- `ocr-check-ed7caaaa-legacy-first` succeeded with the original measurement-only input. The DynamoDB result was correct, and the OCR bucket had no output for that job.
+- `ocr-check-ed7caaaa-demo-first` and `ocr-check-ed7caaaa-demo-replay` succeeded. The text object contained `FIRST FLOOR` and `OFFICE 101`. Its ETag and last-modified time matched after replay.
+- `ocr-check-ed7caaaa-partial-missing` failed on the missing second image after saving page 1. After uploading page 2, `ocr-check-ed7caaaa-partial-recovery` succeeded and preserved page 1's object while creating page 2's text.
+- Two overlapping two-page executions succeeded, with two shared-slot retries in their execution histories. Across the smoke tests, CloudWatch recorded seven Textract calls and two reuses. The smallest observed gap between Textract call log entries was 1.68 seconds.

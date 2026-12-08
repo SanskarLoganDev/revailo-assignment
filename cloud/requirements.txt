@@ -1,0 +1,2 @@
+# Local OCR tests use the AWS SDK. The Lambda runtime includes it on AWS.
+boto3>=1.36,<2
